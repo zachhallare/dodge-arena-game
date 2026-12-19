@@ -1,0 +1,22 @@
+{
+	"permissions": {
+		"deny": [
+			"mcp__Roblox_Studio__open_cloud_invoke",
+			"mcp__Roblox_Studio__submit_feedback"
+		],
+		"ask": [
+			"mcp__Roblox_Studio__multi_edit",
+			"mcp__Roblox_Studio__save_place",
+			"mcp__Roblox_Studio__insert_asset",
+			"mcp__Roblox_Studio__upload_image",
+			"mcp__Roblox_Studio__generate_animation",
+			"mcp__Roblox_Studio__generate_animation_from_video",
+			"mcp__Roblox_Studio__generate_avatar",
+			"mcp__Roblox_Studio__generate_material",
+			"mcp__Roblox_Studio__generate_mesh",
+			"mcp__Roblox_Studio__generate_procedural_model",
+			"mcp__Roblox_Studio__generate_scene",
+			"mcp__Roblox_Studio__generate_texture"
+		]
+	}
+}

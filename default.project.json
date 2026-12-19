@@ -1,0 +1,41 @@
+{
+	"name": "survive-the-lab",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"Shared": {
+				"$path": "src/shared"
+			},
+			"Packages": {
+				"$path": { "optional": "Packages" }
+			}
+		},
+		"ServerScriptService": {
+			"Server": {
+				"$path": "src/server"
+			}
+		},
+		"StarterGui": {
+			"$properties": {
+				"ScreenOrientation": "LandscapeSensor"
+			}
+		},
+		"StarterPlayer": {
+			"$properties": {
+				"CharacterUseJumpPower": true,
+				"CharacterJumpPower": 50,
+				"CharacterWalkSpeed": 16
+			},
+			"StarterPlayerScripts": {
+				"Client": {
+					"$path": "src/client"
+				}
+			}
+		},
+		"Workspace": {
+			"$properties": {
+				"StreamingEnabled": false
+			}
+		}
+	}
+}

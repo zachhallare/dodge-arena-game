@@ -1,0 +1,25 @@
+name: verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rokit toolchain
+        uses: CompeyDev/setup-rokit@v0.2.2
+        with:
+          cache: "true"
+
+      - name: Install pinned tools
+        run: rokit install --no-trust-check
+
+      - name: Install Wally packages
+        run: wally install
+
+      - name: Verify (format, lint, tests, build, type check)
+        run: lune run verify

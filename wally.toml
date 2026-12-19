@@ -1,0 +1,8 @@
+[package]
+name = "survive-the-lab/survive-the-lab"
+version = "0.1.0"
+registry = "https://github.com/UpliftGames/wally-index"
+realm = "shared"
+
+[dependencies]
+# Phase 3: ProfileStore = "..."

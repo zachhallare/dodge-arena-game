@@ -1,0 +1,5 @@
+std = "roblox"
+
+[lints]
+# Strict Luau type annotations make some patterns look shadowed to selene.
+shadowing = "allow"
