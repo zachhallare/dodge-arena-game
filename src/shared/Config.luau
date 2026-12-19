@@ -51,10 +51,45 @@ Config.Chamber = {
 }
 
 Config.Floor = {
-	-- Wave at which each outer ring starts to crumble (ring 1 = outermost).
-	CrumbleSchedule = { 3, 5, 8 },
-	FlashSeconds = 2.5, -- warning flash before a ring crumbles
+	-- Outer rings crumble in the last wave of a layout's turn (ring 1 = outermost) and come
+	-- back at the next room change. Entry n = rings that crumble on the nth trip round the
+	-- layout order; later trips use the last entry. Capped per layout (Layouts.crumbleRings).
+	RingsByLoop = { 1, 2, 3 },
+	FlashSeconds = 2.5, -- warning flash before a ring crumbles or an island sinks
+	SinkSeconds = 0.6, -- a crumbling tile slides down out of sight this fast
+	FlashToggleSeconds = 0.2, -- warning tiles swap colour this often
 	MinSafeSide = 3, -- the centre square of at least this many tiles never crumbles
+}
+
+-- Rotating arenas: the chamber reshapes in place every WavesPerLayout waves, in Order.
+Config.Arena = {
+	WavesPerLayout = 2,
+	Order = { "Open", "Pillars", "Donut", "Islands" },
+	-- Room change: hazards pause for FlashSeconds + MoveSeconds at the start of the wave.
+	FlashSeconds = 2.5, -- tiles that will vanish flash red, alarm sounds
+	MoveSeconds = 1.5, -- tiles sink or rise and pillars slide, with a rumble and camera shake
+	DropDepth = 30, -- studs a tile travels below the floor when it sinks
+	ShakeStuds = 0.35, -- camera shake strength while the room moves
+	Pillars = {
+		-- Cells (cx, cz) holding a pillar. Pillars block movement, balls and lasers.
+		Cells = { { 3, 3 }, { 7, 3 }, { 3, 7 }, { 7, 7 }, { 5, 5 } },
+		Height = 14, -- well above jump height, so nobody can stand on one
+		Inset = 0.6, -- pillar side = TileSize - Inset
+	},
+	Donut = {
+		PitSide = 3, -- tiles across the death pit in the centre (odd)
+		BallLapFraction = 0.5, -- a ring ball travels this fraction of a lap
+		BallRiseSeconds = 0.8, -- it rises out of the floor first (harmless while rising)
+		LaserTipSpeed = { Start = 11, End = 18 } :: Range, -- studs/s at the arena edge
+		LaserTurns = 0.5, -- a spinning laser sweeps this fraction of a full turn
+	},
+	Islands = {
+		EdgeDepth = 2, -- tiles deep for each outer island; the centre island fills the middle
+		Gap = 4, -- studs between islands (about half a running jump)
+		SinkInterval = 9, -- seconds between island sinks within a wave
+		SunkSeconds = 5, -- how long a sunk island stays down before it rises again
+		RiseSeconds = 1.5,
+	},
 }
 
 Config.Waves = {
@@ -95,6 +130,7 @@ Config.Hazards = {
 		FallSeconds = 0.5,
 		Warn = { Start = 1.3, End = 0.75 } :: Range,
 		LingerSeconds = 1.2,
+		HitAfterLandSeconds = 0.15, -- a landed block still hurts this long, then it is just an obstacle
 	},
 }
 
@@ -113,10 +149,24 @@ Config.Damage = {
 	BodyHeadOffset = 2.5, -- top of the body box above the root centre
 }
 
+-- Lag compensation. Clients draw hazards at the current server time, but the server sees
+-- each character late. So the server judges hits against hazards rewound by that delay:
+--   rewind = BaseDelaySeconds + round-trip ping / 2, capped at MaxRewindSeconds.
+Config.Lag = {
+	BaseDelaySeconds = 0.17, -- Roblox's own character buffering (measured: median 0.167 s with no lag)
+	MaxRewindSeconds = 0.4, -- cap, so a very laggy connection can't dodge much by being late
+	Smoothing = 0.05, -- per server frame: how fast the rewind follows ping changes
+}
+
 Config.Audio = {
 	-- Ships with the Roblox client, so no upload is needed.
 	DeathSound = "rbxasset://sounds/electronicpingshort.wav",
 	DeathVolume = 0.8,
+	-- Pro Sound Effects clips from the Creator Store, free for any experience.
+	AlarmSound = "rbxassetid://9118781307", -- sci-fi siren during a room change
+	AlarmVolume = 0.5,
+	RumbleSound = "rbxassetid://9116623943", -- heavy metal drag while the room moves
+	RumbleVolume = 0.9,
 }
 
 Config.SafePath = {
@@ -137,6 +187,16 @@ end
 
 function Config.maxCrumbleRings(): number
 	return math.floor((Config.Chamber.GridSize - Config.Floor.MinSafeSide) / 2)
+end
+
+-- Seconds hazards stay paused at the start of a wave that changes the room.
+function Config.roomChangeSeconds(): number
+	return Config.Arena.FlashSeconds + Config.Arena.MoveSeconds
+end
+
+-- Horizontal distance of a jump at walk speed (studs).
+function Config.jumpDistance(): number
+	return Config.Player.WalkSpeed * 2 * Config.Player.JumpPower / Config.Player.Gravity
 end
 
 return Config

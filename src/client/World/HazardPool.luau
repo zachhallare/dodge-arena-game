@@ -1,12 +1,12 @@
 --!strict
--- Pre-made hazard parts, reused across waves and runs. Parked parts live in
--- ServerStorage; nothing is created or destroyed per wave once the pool is warm.
+-- Client-side hazard parts, reused across waves and runs. Parked parts sit outside the
+-- world (no parent); nothing is created or destroyed per wave once the pool is warm.
+-- Only this client sees them: HazardView draws them from the run's timeline.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(ReplicatedStorage.Shared.Config)
-local Theme = require(script.Parent.Theme)
+local Theme = require(ReplicatedStorage.Shared.Theme)
 
 export type PoolKind = "Ball" | "Laser" | "Block" | "Shadow"
 
@@ -16,7 +16,6 @@ local WARM: { [PoolKind]: number } = { Ball = 12, Laser = 4, Block = 12, Shadow 
 local PARK = CFrame.new(0, -400, 0)
 
 local free: { [PoolKind]: { BasePart } } = { Ball = {}, Laser = {}, Block = {}, Shadow = {} }
-local parking: Folder
 
 local function make(kind: PoolKind): BasePart
 	local tile = Config.Chamber.TileSize
@@ -70,14 +69,9 @@ local function make(kind: PoolKind): BasePart
 end
 
 function HazardPool.init()
-	parking = Instance.new("Folder")
-	parking.Name = "HazardPool"
-	parking.Parent = ServerStorage
 	for kind, count in WARM do
 		for _ = 1, count do
-			local p = make(kind)
-			p.Parent = parking
-			table.insert(free[kind], p)
+			table.insert(free[kind], make(kind))
 		end
 	end
 end
@@ -95,7 +89,7 @@ end
 
 function HazardPool.release(kind: PoolKind, part: BasePart)
 	part.CFrame = PARK
-	part.Parent = parking
+	part.Parent = nil
 	table.insert(free[kind], part)
 end
 

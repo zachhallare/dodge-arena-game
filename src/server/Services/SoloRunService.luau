@@ -10,6 +10,7 @@
 --   RunStartedAt        server time
 --   Hearts, Wave        numbers
 --   InvulnerableUntil   server time
+--   HazardSeed, HazardStart, ChamberOrigin   set by HazardService so clients can draw hazards
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -83,10 +84,10 @@ local function beginRunning(run: Run)
 	end
 	run.state = "Running"
 	run.startedAt = os.clock()
+	HazardService:BeginRun(run) -- sets the hazard attributes before clients see "Running"
 	run.player:SetAttribute("RunStartedAt", workspace:GetServerTimeNow())
 	setState(run.player, "Running")
 	setMovement(humanoid, true)
-	HazardService:BeginRun(run)
 end
 
 local function onStartRun(player: Player)
@@ -155,6 +156,7 @@ local function onStartRun(player: Player)
 		startedAt = 0,
 		hearts = Config.Player.Hearts,
 		invulnUntil = 0,
+		rewind = Config.Lag.BaseDelaySeconds,
 		hazard = nil,
 	}
 	runs[player] = run
@@ -293,7 +295,7 @@ function SoloRunService:EndRun(run: Run, reason: EndReason)
 		return
 	end
 
-	-- Death moment: hazards freeze (HazardService only steps Running runs), the
+	-- Death moment: hazards freeze (HazardView stops their clock at "Dead"), the
 	-- player can't move, and the client shows the banner. Purely visual.
 	run.state = "Dying"
 	run.result = result

@@ -5,7 +5,7 @@ local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage.Shared.Config)
-local Theme = require(script.Parent.Theme)
+local Theme = require(ReplicatedStorage.Shared.Theme)
 
 local LobbyBuilder = {}
 

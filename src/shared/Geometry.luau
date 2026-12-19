@@ -52,4 +52,75 @@ function Geometry.pointInRect(px: number, pz: number, cx: number, cz: number, ha
 	return math.abs(px - cx) <= halfX and math.abs(pz - cz) <= halfZ
 end
 
+-- Distance from point (px, pz) to segment (x1, z1)-(x2, z2) on the XZ plane.
+local function pointSegmentDistance(px: number, pz: number, x1: number, z1: number, x2: number, z2: number): number
+	local dx, dz = x2 - x1, z2 - z1
+	local len2 = dx * dx + dz * dz
+	local k = if len2 > 0 then math.clamp(((px - x1) * dx + (pz - z1) * dz) / len2, 0, 1) else 0
+	local qx, qz = x1 + dx * k - px, z1 + dz * k - pz
+	return math.sqrt(qx * qx + qz * qz)
+end
+
+-- Distance from point (px, pz) to the box's XZ rectangle (0 inside).
+local function pointRectDistance(px: number, pz: number, b: Box): number
+	local dx = math.max(b.minX - px, 0, px - b.maxX)
+	local dz = math.max(b.minZ - pz, 0, pz - b.maxZ)
+	return math.sqrt(dx * dx + dz * dz)
+end
+
+-- True if the segment crosses the box's XZ rectangle (Liang-Barsky clipping).
+local function segmentCrossesRect(x1: number, z1: number, x2: number, z2: number, b: Box): boolean
+	local t0, t1 = 0, 1
+	local dx, dz = x2 - x1, z2 - z1
+	local p = { -dx, dx, -dz, dz }
+	local q = { x1 - b.minX, b.maxX - x1, z1 - b.minZ, b.maxZ - z1 }
+	for i = 1, 4 do
+		if p[i] == 0 then
+			if q[i] < 0 then
+				return false
+			end
+		else
+			local r = q[i] / p[i]
+			if p[i] < 0 then
+				t0 = math.max(t0, r)
+			else
+				t1 = math.min(t1, r)
+			end
+			if t0 > t1 then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- A thick horizontal bar (a rotating laser): segment (x1, z1)-(x2, z2) at height y, with
+-- half-thickness `half` across and `halfY` up and down. True if it overlaps box `b`.
+function Geometry.barOverlapsBox(
+	x1: number,
+	z1: number,
+	x2: number,
+	z2: number,
+	y: number,
+	half: number,
+	halfY: number,
+	b: Box
+): boolean
+	if y + halfY <= b.minY or y - halfY >= b.maxY then
+		return false
+	end
+	if segmentCrossesRect(x1, z1, x2, z2, b) then
+		return true
+	end
+	local d = math.min(
+		pointRectDistance(x1, z1, b),
+		pointRectDistance(x2, z2, b),
+		pointSegmentDistance(b.minX, b.minZ, x1, z1, x2, z2),
+		pointSegmentDistance(b.maxX, b.minZ, x1, z1, x2, z2),
+		pointSegmentDistance(b.minX, b.maxZ, x1, z1, x2, z2),
+		pointSegmentDistance(b.maxX, b.maxZ, x1, z1, x2, z2)
+	)
+	return d < half
+end
+
 return Geometry

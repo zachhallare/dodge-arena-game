@@ -24,7 +24,8 @@
 			"$properties": {
 				"CharacterUseJumpPower": true,
 				"CharacterJumpPower": 50,
-				"CharacterWalkSpeed": 16
+				"CharacterWalkSpeed": 16,
+				"EnableMouseLockOption": true
 			},
 			"StarterPlayerScripts": {
 				"Client": {

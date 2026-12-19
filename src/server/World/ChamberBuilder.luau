@@ -5,18 +5,31 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage.Shared.Config)
+local Hazards = require(ReplicatedStorage.Shared.Hazards)
+local Layouts = require(ReplicatedStorage.Shared.Layouts)
+local Theme = require(ReplicatedStorage.Shared.Theme)
 local Waves = require(ReplicatedStorage.Shared.Waves)
-local Theme = require(script.Parent.Theme)
 
-export type TileState = "Normal" | "Flash" | "Gone"
+-- What a tile part currently shows, so only changes are written to it.
+type Applied = {
+	y: number,
+	visible: boolean,
+	solid: boolean,
+	flash: boolean,
+	flashOn: boolean,
+	shape: Layouts.LayoutId,
+}
 
 export type Chamber = {
 	slot: number,
 	origin: Vector3, -- arena-local (0, 0, 0): floor-surface corner
 	folder: Folder,
-	hazards: Folder,
 	tiles: { Part }, -- indexed by Waves.cellIndex
-	tileState: { TileState },
+	applied: { Applied },
+	pillars: { [number]: Part }, -- cover pillars by cell index (raised or sunk per layout)
+	pillarY: { [number]: number },
+	trim: { Part }, -- neon strips that turn red during a room change
+	alarm: boolean,
 }
 
 local ChamberBuilder = {}
@@ -57,7 +70,7 @@ local function build(slot: number): Chamber
 	folder.Name = `Chamber_{slot}`
 
 	local tiles: { Part } = {}
-	local states: { TileState } = {}
+	local applied: { Applied } = {}
 	local thick = Config.Chamber.TileThickness
 	local gap = Config.Chamber.TileGap
 	for cz = 1, N do
@@ -73,15 +86,16 @@ local function build(slot: number): Chamber
 			})
 			local i = Waves.cellIndex(cx, cz)
 			tiles[i] = tile
-			states[i] = "Normal"
+			applied[i] = { y = 0, visible = true, solid = true, flash = false, flashOn = false, shape = "Open" }
 		end
 	end
 
 	-- Neon trim under the floor edge, so the drop-off is easy to read
 	local mid = origin + Vector3.new(L / 2, -thick - 0.3, L / 2)
+	local trim: { Part } = {}
 	for i = 0, 3 do
 		local rot = CFrame.Angles(0, math.rad(90 * i), 0)
-		Theme.part({
+		trim[i + 1] = Theme.part({
 			name = "EdgeTrim",
 			size = Vector3.new(L + 1, 0.4, 0.6),
 			cframe = CFrame.new(mid) * rot * CFrame.new(0, 0, -L / 2 - 0.3),
@@ -123,42 +137,143 @@ local function build(slot: number): Chamber
 		light.Parent = cap
 	end
 
-	local hazards = Instance.new("Folder")
-	hazards.Name = "Hazards"
-	hazards.Parent = folder
+	-- Cover pillars: one per cell that holds a pillar in any layout, parked below the floor
+	local pillars: { [number]: Part } = {}
+	local pillarY: { [number]: number } = {}
+	local side = Layouts.pillarHalf() * 2
+	local height = Config.Arena.Pillars.Height
+	for _, i in Hazards.pillarCells() do
+		local cx = (i - 1) % N + 1
+		local cz = (i - cx) // N + 1
+		local pillar = Theme.part({
+			name = `CoverPillar_{cx}_{cz}`,
+			size = Vector3.new(side, height, side),
+			cframe = CFrame.new(origin + Vector3.new(Waves.cellCenter(cx), -height / 2, Waves.cellCenter(cz))),
+			color = Theme.PanelDark,
+			material = Enum.Material.Metal,
+			transparency = 1,
+			collide = false,
+			parent = folder,
+		})
+		-- a glowing band near the top makes pillars easy to read from any angle
+		local band = Theme.part({
+			name = "Band",
+			size = Vector3.new(side + 0.2, 0.6, side + 0.2),
+			cframe = pillar.CFrame * CFrame.new(0, height / 2 - 1.5, 0),
+			color = Theme.Accent,
+			material = Enum.Material.Neon,
+			transparency = 1,
+			collide = false,
+			parent = pillar,
+		})
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = pillar
+		weld.Part1 = band
+		weld.Parent = band
+		band.Anchored = false
+		band.Massless = true
+		pillars[i] = pillar
+		pillarY[i] = -height
+	end
+
 	folder.Parent = rootFolder()
 
 	return {
 		slot = slot,
 		origin = origin,
 		folder = folder,
-		hazards = hazards,
 		tiles = tiles,
-		tileState = states,
+		applied = applied,
+		pillars = pillars,
+		pillarY = pillarY,
+		trim = trim,
+		alarm = false,
 	}
 end
 
-function ChamberBuilder.setTile(c: Chamber, index: number, state: TileState, flashOn: boolean?)
-	local tile = c.tiles[index]
-	if not tile then
-		return
+local function baseColor(i: number): Color3
+	local cx = (i - 1) % N + 1
+	local cz = (i - cx) // N + 1
+	return if Waves.ringOf(cx, cz) % 2 == 0 then Theme.Tile else Theme.Panel
+end
+
+local function placeTile(c: Chamber, i: number, y: number, shape: Layouts.LayoutId)
+	local tile = c.tiles[i]
+	local cx = (i - 1) % N + 1
+	local cz = (i - cx) // N + 1
+	local minX, maxX, minZ, maxZ = Layouts.extents(Layouts.get(shape), i)
+	local thick = Config.Chamber.TileThickness
+	local inner = TILE - Config.Chamber.TileGap
+	tile.Size = Vector3.new(inner + minX + maxX, thick, inner + minZ + maxZ)
+	tile.CFrame = CFrame.new(
+		c.origin
+			+ Vector3.new(
+				Waves.cellCenter(cx) + (maxX - minX) / 2,
+				y - thick / 2,
+				Waves.cellCenter(cz) + (maxZ - minZ) / 2
+			)
+	)
+end
+
+-- Make the chamber's parts match `view` (from Hazards.floorAt). Writes only what changed.
+function ChamberBuilder.applyFloor(c: Chamber, view: Hazards.FloorView)
+	for i, want in view.tiles do
+		local have = c.applied[i]
+		local tile = c.tiles[i]
+		local shape = if want.visible then view.layout else have.shape
+		if have.y ~= want.y or have.shape ~= shape then
+			placeTile(c, i, want.y, shape)
+			have.y, have.shape = want.y, shape
+		end
+		if have.visible ~= want.visible then
+			tile.Transparency = if want.visible then 0 else 1
+			have.visible = want.visible
+		end
+		if have.solid ~= want.solid then
+			tile.CanCollide = want.solid
+			tile.CanQuery = want.solid
+			have.solid = want.solid
+		end
+		if have.flash ~= want.flash or (want.flash and have.flashOn ~= want.flashOn) then
+			if want.flash then
+				tile.Color = if want.flashOn then Theme.Danger else Theme.Warning
+				tile.Material = Enum.Material.Neon
+			else
+				tile.Color = baseColor(i)
+				tile.Material = Enum.Material.SmoothPlastic
+			end
+			have.flash, have.flashOn = want.flash, want.flashOn
+		end
 	end
-	c.tileState[index] = state
-	if state == "Normal" then
-		local cx = (index - 1) % N + 1
-		local cz = (index - cx) // N + 1
-		tile.Color = if Waves.ringOf(cx, cz) % 2 == 0 then Theme.Tile else Theme.Panel
-		tile.Material = Enum.Material.SmoothPlastic
-		tile.Transparency = 0
-		tile.CanCollide = true
-		tile.CanQuery = true
-	elseif state == "Flash" then
-		tile.Color = if flashOn then Theme.Warning else Theme.Danger
-		tile.Material = Enum.Material.Neon
-	else
-		tile.Transparency = 1
-		tile.CanCollide = false
-		tile.CanQuery = false
+
+	local height = Config.Arena.Pillars.Height
+	for i, pillar in c.pillars do
+		local y = view.pillars[i] or -height
+		if c.pillarY[i] ~= y then
+			local wasHidden = c.pillarY[i] <= -height
+			local hidden = y <= -height
+			local cx = (i - 1) % N + 1
+			local cz = (i - cx) // N + 1
+			pillar.CFrame =
+				CFrame.new(c.origin + Vector3.new(Waves.cellCenter(cx), y + height / 2, Waves.cellCenter(cz)))
+			if wasHidden ~= hidden then
+				pillar.Transparency = if hidden then 1 else 0
+				pillar.CanCollide = not hidden
+				pillar.CanQuery = not hidden
+				local band = pillar:FindFirstChild("Band")
+				if band and band:IsA("BasePart") then
+					band.Transparency = pillar.Transparency
+				end
+			end
+			c.pillarY[i] = y
+		end
+	end
+
+	if c.alarm ~= view.alarm then
+		c.alarm = view.alarm
+		for _, strip in c.trim do
+			strip.Color = if view.alarm then Theme.Danger else Theme.Accent
+		end
 	end
 end
 
@@ -178,12 +293,9 @@ function ChamberBuilder.acquire(): Chamber?
 	return nil
 end
 
+-- Back to the Open Square, ready for the next run.
 function ChamberBuilder.release(c: Chamber)
-	for i in c.tiles do
-		if c.tileState[i] ~= "Normal" then
-			ChamberBuilder.setTile(c, i, "Normal")
-		end
-	end
+	ChamberBuilder.applyFloor(c, Hazards.newFloorView())
 	inUse[c.slot] = false
 end
 

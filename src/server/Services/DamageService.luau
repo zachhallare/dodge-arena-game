@@ -1,18 +1,24 @@
 --!strict
--- Decides every hit and fall on the server from replicated character positions and
--- server-side hazard volumes. Never uses Touched events or anything the client reports.
+-- Decides every hit and fall on the server from replicated character positions and the
+-- pure hazard timeline. Never uses Touched events or anything the client reports.
+--
+-- Lag compensation: the server sees a character `run.rewind` seconds late (Roblox's own
+-- buffering plus half the ping it measures itself), while the client draws hazards at the
+-- current server time. So a hit is judged against where the hazards were that long ago,
+-- which is where they were on the player's screen when the character stood there.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Geometry = require(ReplicatedStorage.Shared.Geometry)
+local Hazards = require(ReplicatedStorage.Shared.Hazards)
 local Loader = require(ReplicatedStorage.Shared.Loader)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local ChamberBuilder = require(script.Parent.Parent.World.ChamberBuilder)
 local RunTypes = require(script.Parent.Parent.RunTypes)
 
 type Run = RunTypes.Run
-type HitVolume = RunTypes.HitVolume
 
 local DamageService = { Name = "DamageService" }
 
@@ -36,18 +42,22 @@ local function bodyBox(root: BasePart, humanoid: Humanoid): Geometry.Box
 	}
 end
 
-local function hits(volume: HitVolume, body: Geometry.Box): boolean
-	local s = volume.sphere
-	if s then
-		return Geometry.sphereOverlapsBox(s.pos.X, s.pos.Y, s.pos.Z, s.radius, body)
-	end
-	local b = volume.box
-	return b ~= nil and Geometry.boxesOverlap(b, body)
+-- Body box in the chamber's arena-local coordinates, to match the timeline.
+local function toLocal(b: Geometry.Box, origin: Vector3): Geometry.Box
+	return {
+		minX = b.minX - origin.X,
+		maxX = b.maxX - origin.X,
+		minY = b.minY - origin.Y,
+		maxY = b.maxY - origin.Y,
+		minZ = b.minZ - origin.Z,
+		maxZ = b.maxZ - origin.Z,
+	}
 end
 
-local function knockDirection(volume: HitVolume, rootPos: Vector3): Vector3
-	local away = Vector3.new(rootPos.X - volume.source.X, 0, rootPos.Z - volume.source.Z)
-	local dir = if away.Magnitude > 0.1 then away.Unit + volume.knock * 0.5 else volume.knock
+local function knockDirection(hit: Hazards.Hit, localPos: Vector3): Vector3
+	local knock = Vector3.new(hit.knockX, 0, hit.knockZ)
+	local away = Vector3.new(localPos.X - hit.x, 0, localPos.Z - hit.z)
+	local dir = if away.Magnitude > 0.1 then away.Unit + knock * 0.5 else knock
 	dir = Vector3.new(dir.X, 0, dir.Z)
 	return if dir.Magnitude > 0.01 then dir.Unit else Vector3.new(1, 0, 0)
 end
@@ -60,6 +70,7 @@ function DamageService:Start()
 	SoloRunService = Loader.get("SoloRunService")
 end
 
+-- `now` is the current server time (workspace:GetServerTimeNow()).
 function DamageService:CheckRun(run: Run, now: number)
 	local character = run.player.Character
 	if not character then
@@ -84,7 +95,15 @@ function DamageService:CheckRun(run: Run, now: number)
 		return
 	end
 
+	-- Follow this player's ping smoothly, so one spike can't jump the rewind
+	local target = Hazards.rewindSeconds(run.player:GetNetworkPing())
+	run.rewind += (target - run.rewind) * Config.Lag.Smoothing
+
 	if now < run.invulnUntil then
+		return
+	end
+	-- Studio only: the workspace attribute DebugNoHits turns off hazard hits (falls still count)
+	if RunService:IsStudio() and workspace:GetAttribute("DebugNoHits") == true then
 		return
 	end
 
@@ -92,26 +111,25 @@ function DamageService:CheckRun(run: Run, now: number)
 	if not hazard then
 		return
 	end
-	local body = bodyBox(root, humanoid)
-	for _, a in hazard.active do
-		local volume = a.hit
-		if volume and hits(volume, body) then
-			run.hearts -= 1
-			run.invulnUntil = now + Config.Damage.IFrameSeconds
-			run.player:SetAttribute("Hearts", run.hearts)
-			run.player:SetAttribute("InvulnerableUntil", workspace:GetServerTimeNow() + Config.Damage.IFrameSeconds)
-			local lethal = run.hearts <= 0
-			knockbackRemote:FireClient(
-				run.player,
-				knockDirection(volume, pos),
-				if lethal then Config.Damage.DeathKnockbackSpeed else Config.Damage.KnockbackSpeed,
-				if lethal then Config.Damage.DeathKnockbackUp else Config.Damage.KnockbackUp
-			)
-			if lethal then
-				SoloRunService:EndRun(run, "OutOfHearts")
-			end
-			return
-		end
+
+	local origin = run.chamber.origin
+	local hit = Hazards.hitAtTime(hazard.timeline, now - run.rewind, toLocal(bodyBox(root, humanoid), origin))
+	if not hit then
+		return
+	end
+	run.hearts -= 1
+	run.invulnUntil = now + Config.Damage.IFrameSeconds
+	run.player:SetAttribute("Hearts", run.hearts)
+	run.player:SetAttribute("InvulnerableUntil", now + Config.Damage.IFrameSeconds)
+	local lethal = run.hearts <= 0
+	knockbackRemote:FireClient(
+		run.player,
+		knockDirection(hit, pos - origin),
+		if lethal then Config.Damage.DeathKnockbackSpeed else Config.Damage.KnockbackSpeed,
+		if lethal then Config.Damage.DeathKnockbackUp else Config.Damage.KnockbackUp
+	)
+	if lethal then
+		SoloRunService:EndRun(run, "OutOfHearts")
 	end
 end
 

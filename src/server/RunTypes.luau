@@ -4,34 +4,16 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Geometry = require(ReplicatedStorage.Shared.Geometry)
-local Waves = require(ReplicatedStorage.Shared.Waves)
+local Hazards = require(ReplicatedStorage.Shared.Hazards)
 local ChamberBuilder = require(script.Parent.World.ChamberBuilder)
 
--- Current hit volume of an active hazard (already shrunk by HitboxScale).
-export type HitVolume = {
-	sphere: { pos: Vector3, radius: number }?,
-	box: Geometry.Box?,
-	knock: Vector3, -- unit push direction when there is no better one
-	source: Vector3, -- hazard centre, used to push the player away from it
-}
-
-export type ActiveHazard = {
-	event: Waves.Event,
-	startedAt: number, -- os.clock() when the event began
-	part: BasePart?,
-	shadow: BasePart?,
-	hit: HitVolume?, -- nil when this hazard cannot hurt right now
-	tiles: { number }?, -- Crumble: tile indices in the ring
-}
-
+-- Hazards are not parts on the server: it judges hits from the pure timeline
+-- (Hazards.luau), and each client draws them from the same timeline.
 export type HazardState = {
 	seed: number,
-	wave: number,
-	plan: Waves.WavePlan,
-	waveStart: number, -- os.clock()
-	nextEvent: number,
-	active: { ActiveHazard },
+	timeline: Hazards.Timeline,
+	wave: number, -- wave running now (for the HUD and results)
+	floor: Hazards.FloorView, -- scratch for the room's state each frame (ArenaService)
 }
 
 -- Dying: the server has already decided the death and final time; the run is only
@@ -52,7 +34,8 @@ export type Run = {
 	state: RunState,
 	startedAt: number, -- os.clock() when Running began
 	hearts: number,
-	invulnUntil: number,
+	invulnUntil: number, -- server time
+	rewind: number, -- seconds the server rewinds hazards when judging this player (smoothed)
 	hazard: HazardState?,
 	result: RunResult?, -- set at the moment of death
 }

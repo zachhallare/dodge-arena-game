@@ -3,13 +3,38 @@
 ## Concept
 A sci-fi test chamber. The player is a test subject who survives waves of hazards for as long as possible. Input is movement only (move + jump, no aiming), so it is equally fair on PC, mobile and console. The look is an original clean lab built from parts: white and grey panels, cyan light strips, and orange and red hazards.
 
+## Goals
+- A simple, replayable dodge game that plays the same on PC, mobile and console.
+- A global survival-time leaderboard that keeps players coming back.
+- Earn Robux through cosmetics and rewarded ads, never pay-to-win.
+- Build rounds, saving, leaderboard and shop so the next game, Night Shift, can reuse them.
+
+## Anti-goals
+- No aiming or shooting, and nothing where mouse vs touch decides who wins.
+- No pay-to-win: nothing bought with Robux or ads helps survival time or the leaderboard.
+- No hazards beyond the 4 in Phase 1 until Phase 4 is done.
+- Don't copy another game's lab, characters or announcer. The test chamber and its robots are original designs.
+
+## Success metrics
+- A solo run plays start to finish on PC and in Studio's mobile emulator with no errors in Output.
+- Leaderboard survival times match the server's own timer.
+- A speed or fly exploit test gets the run flagged and kept off the leaderboard.
+- Coins and cosmetics survive leaving and rejoining a published test place.
+
+## Definition of done (every phase)
+- Plays start to finish in Studio, on PC and in the mobile emulator, with no errors in Output.
+- `lune run verify` passes and CI is green.
+- Pure shared modules have unit tests.
+- Committed in GitHub Desktop before the next phase starts.
+
 ## Phases
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Solo runs: lobby pad, private chamber, 4 hazards, waves, hearts, HUD, results | **Built** |
+| 1.5 | Rotating arenas (4 layouts, room changes in place). A dodge roll was tried and dropped | **Built** |
 | 2 | Shared arena: everyone in the server plays the same round, last one standing wins | Planned |
 | 3 | Saving (ProfileStore), coins, best time, global leaderboard, movement anti-cheat | Planned |
-| 4 | Cosmetic shop, Robux coin packs, rewarded ad for 2× coins | Planned |
+| 4 | Cosmetic shop, Robux coin packs, rewarded ad for 2× coins, lab announcer | Planned |
 
 ---
 
@@ -28,18 +53,19 @@ A sci-fi test chamber. The player is a test subject who survives waves of hazard
 ### Systems
 | Side | Phase 1 | Later |
 |---|---|---|
-| Server | SoloRunService, HazardService, DamageService | RoundService (2), AntiCheatService, DataService, LeaderboardService (3), ShopService (4) |
-| Client | HudController, LobbyController, ResultsScreen | ShopController, CosmeticsController (4) |
-| Shared (pure, Lune-tested) | Config, Waves, Geometry | Economy (3), Cosmetics (4) |
-| Shared (Roblox) | Loader, Remotes | |
+| Server | SoloRunService, HazardService, DamageService, ArenaService | RoundService (2), AntiCheatService, DataService, LeaderboardService (3), ShopService (4) |
+| Client | HudController, HazardView, ArenaFx, LobbyController, ResultsScreen | ShopController, CosmeticsController (4) |
+| Shared (pure, Lune-tested) | Config, Waves, Geometry, Hazards, Layouts | Economy (3), Cosmetics (4) |
+| Shared (Roblox) | Loader, Remotes, Theme | |
 
 **Loader** (`src/shared/Loader.luau`): each system is a table with `Name` and optional `Init()` and `Start()`. Register it with one line in `Main.server.luau` or `Main.client.luau`. Every `Init` runs before any `Start`. Systems find each other with `Loader.get(name)` inside `Start`.
 
 ### Server authority
-- The server owns the run timer (`os.clock()`), spawns and moves every hazard, and decides every hit and fall from the replicated HumanoidRootPart position and its own hazard volumes. No `Touched` events and no client reports.
+- The server owns the run timer (`os.clock()`), picks each run's seed and start time (so it owns where every hazard is at every moment), and decides every hit and fall from the replicated HumanoidRootPart position and the pure hazard timeline (`Hazards`). No `Touched` events and no client reports. Clients only draw hazards; nothing they compute counts.
 - The client sends only `StartRun` (intent). The server validates it: the character is alive, the player isn't already in a run, the 2 s cooldown has passed, and the root is inside the pad bounds (checked on the server). The one exception is the Play Again window (60 s after a run's results).
 - The HUD reads player attributes set by the server: `RunState`, `CountdownEndsAt`, `RunStartedAt`, `Hearts`, `Wave`, `InvulnerableUntil`. The client never computes anything that counts.
-- **Lag fairness:** the server sees players 0.1–0.3 s late on mobile data. Every hazard's hit zone is `Config.Damage.HitboxScale` (0.8) of its visible size, so close dodges that looked clean on the player's screen don't cost a heart. Laser hit zones shrink only in thickness, not length. Check feel with Studio's network simulator at about 200 ms.
+- **Lag compensation:** each client draws hazards itself at the current server time (`HazardView`), from the replicated `HazardSeed`, `HazardStart` and `ChamberOrigin` attributes. The server sees each character late, by Roblox's own buffering plus half the round-trip ping. So it judges hits against the hazards as they were that long ago: rewind = `Config.Lag.BaseDelaySeconds` (0.17) + `Player:GetNetworkPing()` / 2, smoothed, and capped at `Config.Lag.MaxRewindSeconds` (0.4). The ping is measured by the server, never reported by the client. A hit therefore counts only if the hazard overlapped the character where the player saw it.
+- **Lag fairness:** on top of that, every hazard's hit zone is `Config.Damage.HitboxScale` (0.8) of its visible size, to absorb jitter. Laser hit zones shrink only in thickness, not length.
 - Knockback: the server decides direction and strength, and the owning client applies it, because the character is client-owned. Ignoring it gives a cheater nothing important. Phase 3 anti-cheat covers movement.
 
 ### Remotes (`src/shared/Remotes.luau`)
@@ -69,19 +95,20 @@ A sci-fi test chamber. The player is a test subject who survives waves of hazard
 ### Chambers (`World/ChamberBuilder.luau`)
 - Slot `n` has its floor-corner origin at `x = n × Spacing (400) − L/2`, `y = 100`. The arena is 72 studs (9 × 9 tiles of 8 studs). Including hazard margins, a chamber covers under 120 studs, so chambers never overlap each other or the lobby.
 - The floor is an open platform floating in the void, with a neon trim along the edges. Falling off the edge ends the run. Decorative glass pillars and lights have no collision.
-- Chambers are built the first time a slot is used and are reused afterwards. On release, crumbled tiles are restored.
+- Chambers are built the first time a slot is used and are reused afterwards. Each chamber also builds one cover pillar for every cell that holds a pillar in any layout, parked below the floor until needed. On release, the chamber goes back to the Open Square.
 
-### Hazards (`Services/HazardService.luau`, `World/HazardPool.luau`)
+### Hazards (`shared/Hazards.luau`, `Services/HazardService.luau`, client `Controllers/HazardView.luau`, client `World/HazardPool.luau`)
 | Hazard | Behaviour | Hit zone | Dodge |
 |---|---|---|---|
 | Rolling ball | Rolls along a row or column lane from one edge to the opposite edge | Sphere, radius × HitboxScale | Step out of the lane |
 | Sweeping laser | A full-width bar at 1.2 studs height sweeps across the arena | Thin box, thickness × HitboxScale | Jump over it |
 | Falling block | A pulsing shadow marks a tile for the warning time, then a block drops and stays briefly | Box × HitboxScale, only while falling and for 0.15 s after landing | Leave the shadowed tile |
-| Crumbling floor | An outer ring flashes orange and red for 2.5 s, then disappears for the rest of the run | Falling through ends the run | Move inward |
+| Crumbling floor | An outer ring flashes orange and red for 2.5 s, then sinks away until the next room change (in Islands, a whole island sinks and later rises) | Falling through ends the run | Move inward, or to another island |
 
-- Rings crumble on waves 3, 5 and 8, up to `Config.maxCrumbleRings()`. The centre `MinSafeSide` × `MinSafeSide` tiles never crumble.
-- All hazard parts come from `HazardPool` (pre-warmed in ServerStorage, grows if empty). Nothing is created or destroyed per wave.
-- The server moves anchored parts by CFrame each Heartbeat, along the paths computed by `Waves` (the same maths the validator uses). Right after moving a run's hazards, `DamageService:CheckRun` judges hits.
+- Rings crumble in the last wave of a layout's turn: 1 ring on the first trip round the layouts, 2 on the second, then 3 (`Config.Floor.RingsByLoop`), capped per layout. The next room change brings them back. The centre `MinSafeSide` × `MinSafeSide` tiles never crumble.
+- `Hazards` (pure) is the run's timeline: waves run back to back from `HazardStart`, each generated by `Waves.generate(wave, seed)`. For any server time it gives every active hazard's position (`centerAt`) and hit shape (`hitAt`), using the same paths the validator uses.
+- Hazards are not parts on the server. Each Heartbeat, `HazardService` advances the wave (the `Wave` attribute), `ArenaService` moves the room's real tile and pillar parts to match the timeline, and then `DamageService:CheckRun` judges hits.
+- Each client's `HazardView` draws its own run's balls, lasers, blocks and shadows every frame from the timeline. Parts come from the client's `HazardPool` (pre-warmed, grows if empty), and nothing is created or destroyed per wave. Falling blocks collide on the client, which owns the character's physics. At death the client freezes hazards where they were. The next wave's plan is generated a frame ahead of time so the wave boundary doesn't hitch.
 
 ### Damage (`Services/DamageService.luau`)
 - Body box: ±1 stud around the root on X and Z, from the feet (`root.Y − HipHeight − root.Size.Y/2`) up to 2.5 studs above the root. So jumping lifts the feet over lasers.
@@ -89,7 +116,7 @@ A sci-fi test chamber. The player is a test subject who survives waves of hazard
 - Falling ends the run at once. The Humanoid never takes damage, because hearts are separate from health.
 
 ### Waves (`src/shared/Waves.luau`, pure)
-- `Waves.generate(wave, seed) → WavePlan { duration, intensity, startCrumbled, events }`. It is deterministic for the same (wave, seed), and the server picks a new seed for every run.
+- `Waves.generate(wave, seed) → WavePlan { duration, intensity, layout, change, events }`. It is deterministic for the same (wave, seed), and the server picks a new seed for every run. `layout` is the wave's room and `change` is true when the wave opens with a room change.
 - **Durations:** waves 1–3 last 15–20 s (`EarlyWaves`, `EarlyMinDuration`, `EarlyMaxDuration`). Later waves last 20–30 s.
 - **Intensity** ramps linearly from 0 (wave 1) to 1 (wave 6). It drives:
   - the event interval: 1.6 → 0.9 s
@@ -100,15 +127,18 @@ A sci-fi test chamber. The player is a test subject who survives waves of hazard
 
   After the ramp, the interval keeps shrinking by ×0.92 per wave, down to 0.45 s.
 - **Hazard types:** balls and blocks from wave 1, lasers from wave 2. The first events of every wave cycle through all unlocked types in random order, so each type appears within about 10 s.
-- **Target:** an average player dies at around 60–90 s (wave 4 starts at about 53 s), and a good player passes 2 minutes (wave 6 ends at about 127 s). An idle player who never moves died at about 33 s in the playtest.
+- **Target:** an average player dies at around 60–90 s (wave 4 starts at about 53 s), and a good player passes 2 minutes (wave 6 ends at about 127 s). An idle player who never moves died at about 33 s in the Phase 1 playtest.
 - Every event finishes before its wave ends, so waves never overlap.
 
 **Safe-path rule.** The arena is a 9 × 9 cell grid, and time is split into 0.5 s steps. In one step, a player at WalkSpeed 16 can cross one 8-stud tile. A cell is *threatened* in a step if any of these hold:
 - a ball (radius + body half-width) sweeps over it during that step,
 - a block is falling on it or lingering there,
-- its ring is crumbled or flashing.
+- its ring is crumbled or flashing, or its island is sinking, sunk or rising,
+- it is floor that is still rising during a room change.
 
-Lasers never threaten a cell, because they are always below jump height (a Config test enforces this). Starting from every safe cell, the player's reachable set moves forward one step at a time. It can grow by one cell (4-neighbour) into cells that are safe in the next step. It must never be empty. The generator adds events one at a time and keeps each one only if the rule still holds. Checks are incremental from the event's first step, which takes about 4 ms per wave in Lune. So every returned plan passes `Waves.validate`.
+Cells that aren't floor in the wave's layout (pillars, the Donut pit, the space around islands) are never safe. An island gap cell can be crossed with a jump but never stood in: the player can be in it for one step only, coming straight from solid floor, and gap cells don't count as safe ground.
+
+Lasers never threaten a cell, because they are always below jump height (a Config test enforces this). Balls that hit a pillar stop there, so cells behind a pillar are never threatened by that ball. Starting from every safe cell, the player's reachable set moves forward one step at a time. It can grow by one cell (4-neighbour) into cells that are safe in the next step. It must never be empty. The generator adds events one at a time and keeps each one only if the rule still holds. Checks are incremental from the event's first step, which takes about 4 ms per wave in Lune. So every returned plan passes `Waves.validate`.
 
 ### UI (client)
 - Phones play **landscape only**: `StarterGui.ScreenOrientation = LandscapeSensor`, set in `default.project.json`. That gives a wider view of the arena and the standard thumbstick and jump layout. The UI still scales for narrow screens.
@@ -118,11 +148,30 @@ Lasers never threaten a cell, because they are always below jump height (a Confi
 
 ---
 
+## Phase 1.5: rotating arenas (built)
+
+### Arenas (`Services/ArenaService.luau`, shared `Layouts.luau`, client `Controllers/ArenaFx.luau`)
+- The chamber changes shape every 2 waves (`Config.Arena.WavesPerLayout`), in a fixed order that loops (`Config.Arena.Order`): **Open Square, Pillar Room, Donut Ring, Islands**. Waves 1–2 are the Open Square, 3–4 the Pillar Room, and so on.
+- **Layouts are data** in the pure `Layouts` module: each of the 81 cells is solid floor, an island gap (TRANSIT) or nothing (VOID), plus the pillar cells, islands, ball lanes or ball rings, laser style and how many rings may crumble.
+- **The room is part of the timeline.** `Hazards.floorAt(timeline, time)` gives every tile's height, visibility, collision and flash, every pillar's height, and whether the alarm is on. The server (`ArenaService`) moves the real parts to match, and the client (`ArenaFx`) plays the effects from the same function, so they agree without extra remotes.
+- **Room change** (the first wave of each layout): no hazards for `FlashSeconds + MoveSeconds` (2.5 + 1.5 = 4 s).
+  - Warning (2.5 s): tiles that will vanish flash red and orange, the neon trim turns red, an alarm sounds and a banner names the next room.
+  - Move (1.5 s): flashing tiles drop away at once (anyone on one falls and the run ends), new floor rises from below, and pillars slide up or down, with a rumble and a light camera shake. Rings that crumbled in the last wave come back.
+  - Every vanishing tile is within a short walk of floor that stays (a test checks every pair of layouts).
+- **Pillar Room:** five tall pillars (14 studs, well above jump height) at (3,3), (7,3), (3,7), (7,7) and (5,5). They are real collidable parts, so they block movement. Balls stop at the first pillar in their lane. A sweeping laser shines from one side, and its beam is cut short at the first pillar, so standing behind a pillar is real cover (both drawn and judged). Falling blocks target any open cell. Only rings 1–2 can crumble, so the floor around pillars stays whole.
+- **Donut Ring:** the centre 3 × 3 is a death pit. Balls rise out of the floor (harmless while rising, `BallRiseSeconds`) and roll round one of the three rings, clockwise or anticlockwise, for half a lap. Lasers spin around the centre, from the pit edge to the floor edge, for half a turn (jump them as they pass). No crumbling.
+- **Islands:** five islands in a plus shape: the 3 × 3 centre and four 3 × 2 outer islands, with 4-stud gaps (a running jump covers about 8 studs). Island edge tiles reach into the gap cells to make the gaps exactly `Config.Arena.Islands.Gap`. Balls roll only along the three lanes through the centre cross. Every `SinkInterval` (9 s) one outer island flashes, sinks, stays down `SunkSeconds` (5 s) and rises again over 1.5 s. Only one island is down at a time, and the centre island never sinks. Falling blocks avoid sinking islands.
+- **Testing in Studio:** set the workspace attribute `DebugStartWave` (a number) before starting a run to begin at that wave, and `DebugNoHits = true` to make hazards harmless (falls still count). Both only work in Studio. Remove them afterwards.
+
+### Dodge roll: dropped (2026-12-19)
+- A dodge roll with stamina was built, playtested and then removed. Movement stays move + jump only, so positioning is the skill: every hazard is telegraphed, and the rooms (pits, island gaps, sinking islands, flashing tiles) threaten you by distance at walking speed. It also keeps the safe-path rule exact (it assumes walking speed) and the Phase 3 speed check simple.
+
 ## Phase 2: shared arena (planned)
 - **RoundService:** a lobby queue pad. When `Config.Round.MinPlayers` players are queued, a countdown starts. Everyone is teleported into one large chamber from the same `ChamberBuilder`, with a bigger grid from Config.
 - It reuses `Waves`, `HazardService` and `DamageService`. To do that, generalise `Run` to hold a set of players, each with their own hearts and i-frames, while hazards stay shared. Players who are eliminated spectate.
 - Last one standing wins. If everyone dies in the same frame, the round is a draw. The round result is shown to everyone.
-- Solo runs stay available while a round is running.
+- Solo runs stay available while a round is running. New joiners wait in the lobby for the next round.
+- Up to 12 players per server. Test with Studio's Clients and Servers mode using 2 to 3 players.
 - Safe path: same rule. Optionally use a bigger grid with balls in more lanes.
 
 ## Phase 3: saving, leaderboard, anti-cheat (planned)
@@ -134,7 +183,9 @@ Lasers never threaten a cell, because they are always below jump height (a Confi
   - **fly:** airtime longer than the maximum jump airtime plus tolerance while not falling.
   - **noclip:** a raycast between samples crosses a collidable part.
 
-  A flagged run still shows results and pays coins, but is never submitted to the leaderboard. Flags are logged.
+  A flagged run still shows results and pays coins, but is never submitted to the leaderboard. Flags are logged with the reason.
+- Anti-cheat lands before the leaderboard goes live, with an exploit pass where speed and fly tests must get flagged.
+- **Saving:** every profile carries a version number, so new fields get a migration instead of a wipe. Save on leave and in `BindToClose`. If a save fails, the game keeps running and retries, and the player sees a small "progress not saved" note.
 
 ## Phase 4: shop (planned)
 - **Cosmetics** (shared, pure catalogue): trails, death effects and auras, with id, price and rarity. **Cosmetic only. Nothing sold may help survival.**
@@ -142,6 +193,19 @@ Lasers never threaten a cell, because they are always below jump height (a Confi
 - **Robux coin packs:** developer products handled through `MarketplaceService.ProcessReceipt`. It is idempotent through `purchaseHistory` keyed by PurchaseId, and returns `PurchaseGranted` only after the profile has saved.
 - **Rewarded ad:** an optional button on the results screen doubles that run's coins. It never grants hearts, shields or anything else that affects gameplay.
 - **Client:** ShopController (shop UI in the lobby) and CosmeticsController (applies the equipped trail and aura, plays the death effect).
+- **Lab announcer**, voiced by Zach: lines at run start, room changes, last heart and death. Subtitles first, audio clips later. An original character.
+- Robux purchases and ads only work in a published game, so publish a private test version first. Check Roblox's rewarded-ad eligibility rules before starting.
+
+---
+
+## Future enhancements (do not build)
+Reference only. Don't implement or suggest these until every phase's definition of done is met **and** Zach explicitly picks one.
+- More hazards: flame vents, gravity flip zones, robot drones that chase you
+- Daily challenge run with a fixed pattern and its own leaderboard
+- Hardcore mode (one hit and you're out) with its own leaderboard
+- Weekly leaderboard resets with badge rewards
+- Co-op mode where two test subjects share one set of hearts
+- Reuse rounds, saving, leaderboard and shop for Night Shift
 
 ---
 
@@ -155,10 +219,11 @@ These compare when the client and the server each saw the walking character cros
 - **No simulated lag:** the server sees the player about **0.2–0.28 s** late. That delay comes from Roblox's own buffering of character movement, not the network.
 - **About 200 ms round trip** (100 ms each way): about **0.32–0.40 s** late, so roughly **5–6 studs** behind at walk speed.
 - Hazards are moved by the server, so the client also sees them late. The total mismatch between what the player sees and what the server judges adds up both delays.
-- **Conclusion:** `HitboxScale` 0.8 removes only about 0.6 studs from a ball and 0.05 studs from a laser. That is not enough alone. **Open decision:** lag compensation. The recommended fix:
-  1. Clients render hazards locally from the replicated plan, using the seed and the wave start time in server time. `Waves` is deterministic, so the client and the server agree on where every hazard is at any server time.
-  2. The server judges each hit against hazard positions rewound by that player's estimated delay, capped (for example at 0.35 s) so a lagging or cheating client can't gain much.
+- **Conclusion:** `HitboxScale` 0.8 removes only about 0.6 studs from a ball and 0.05 studs from a laser, which is not enough alone.
+- **Remeasured after the change (2026-12-19).** The server wrote its own view of the character into attributes every frame, and the client matched each one against its true path, both timed on the server clock. Medians while walking: **0.167 s** with no simulated lag, and **0.263 s** at 204 ms round trip (90% of samples 0.23–0.31 s). The difference is half the ping, so rewind = 0.17 + ping / 2. The earlier figures above were about 0.07 s high, because the old method measured differently.
+- **Decided and built (2026-12-19):** lag compensation, as described under Server authority. Clients draw hazards from the replicated timeline, and the server rewinds hazards by each player's delay (cap 0.4 s, so it covers the 200 ms case). Trade-off: clients can compute upcoming hazards from the seed. That gives little in a game where every hazard is already telegraphed.
 
 ## Tuning notes
 - All numbers live in `src/shared/Config.luau`. Run length is driven mainly by `Waves.RampWaves`, `EventInterval`, `BurstCount` and the hazard speeds.
-- Playtest tuning still needed: whether typical runs land at 1–2 minutes, whether the knockback strength feels right, and whether HitboxScale feels fair at 200 ms latency.
+- Arena numbers live in `Config.Arena` (layout order, room-change timing, pillar cells and height, Donut speeds, island gap and sink timing) and `Config.Floor.RingsByLoop`.
+- Playtest tuning still needed: whether the room changes feel readable (4 s pause), whether island sinks every 9 s are too often, whether Donut spinning lasers are too fast late on, whether typical runs land at 1–2 minutes, whether the knockback strength feels right, and whether near-dodges feel fair at 200 ms latency (tune `Config.Lag.BaseDelaySeconds` if hits feel early or late).
